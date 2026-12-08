@@ -64,9 +64,8 @@ button {
 #world {
   position: absolute;
   inset: 0;
-  transform-origin: 50% 62%;
+  transform-origin: 50% 50%;
   will-change: transform, filter;
-  transition: filter 0.18s linear;
 }
 
 /* Night moon & atmospheric glow */
@@ -1554,9 +1553,9 @@ button {
   let currentDelayMs = 180;
   let dizzyWas = false;
   let hardWas = false;
+  let waveMix = 0;
   let noticeTimer = 0;
   let lastBlurStr = '';
-  let lastGhostStr = '';
   let runSeq = 0;
   let activeRecord = null;
 
@@ -1588,48 +1587,64 @@ button {
     return roadLeft + roadW * (inset + usable * (lanePos + 0.5) / 3);
   }
 
-  function getScaleAtY(screenY) {
+  function projectRoad(z, lanePos) {
+    const w = world.clientWidth || game.clientWidth || 390;
     const h = world.clientHeight || game.clientHeight || 667;
+    const roadW = roadEl.clientWidth || Math.min(w * 0.98, 560);
     const roadH = roadEl.clientHeight || h * 0.8;
-    const roadTop = roadWrapEl.offsetTop || h * 0.32;
-    const t = clamp((h * screenY - roadTop) / roadH, 0, 1);
-    return 0.38 + 0.72 * t;
+    const horizonY = roadWrapEl.offsetTop || h * 0.32;
+    const visRoadH = Math.max(120, h - horizonY);
+    const roadLeft = (w - roadW) / 2;
+
+    const clampedZ = Math.max(0, z);
+    const p = 0.45 * clampedZ * clampedZ + 0.55 * clampedZ;
+    const dy = visRoadH * p;
+    const yPx = horizonY + dy;
+    const tRoad = clamp(dy / roadH, 0, 1);
+    const inset = 0.34 * (1 - tRoad);
+    const usable = 1 - 2 * inset;
+    const xPx = roadLeft + roadW * (inset + usable * (lanePos + 0.5) / 3);
+    const scale = 0.30 + 0.82 * Math.min(1.2, p);
+    const opacity = clamp(clampedZ / 0.08, 0, 1);
+    return { xPx, yPx, scale, opacity, p };
   }
 
   function updateRoadScenery(speed, dt) {
     const roadW = roadEl.clientWidth || 360;
     const roadH = roadEl.clientHeight || 400;
     const wrapW = roadWrapEl.clientWidth || roadW;
-    const visRoadH = (world.clientHeight || 667) * 0.68;
+    const visRoadH = Math.max(120, (world.clientHeight || 667) - (roadWrapEl.offsetTop || 213));
 
     for (const d of dashPool) {
       d.t += speed * dt * 1.35;
       if (d.t >= 1.04) d.t -= 1.04;
       const t = clamp(d.t, 0, 1);
-      const tRoad = clamp((visRoadH * (t * t * 0.45 + t * 0.55)) / roadH, 0, 1);
+      const p = 0.45 * t * t + 0.55 * t;
+      const dy = visRoadH * p;
+      const tRoad = clamp(dy / roadH, 0, 1);
       const inset = 0.34 * (1 - tRoad);
       const usable = 1 - 2 * inset;
       const x = roadW * (inset + usable * d.col);
-      const y = visRoadH * (t * t * 0.45 + t * 0.55);
-      const scale = 0.32 + 0.88 * t;
+      const scale = 0.30 + 0.86 * t;
       d.el.style.left = x + 'px';
-      d.el.style.top = y + 'px';
+      d.el.style.top = dy + 'px';
       d.el.style.opacity = String(0.25 + 0.72 * t);
       d.el.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(2)})`;
     }
 
     for (const l of lampPool) {
-      l.t += speed * dt * 1.1;
+      l.t += speed * dt * 1.15;
       if (l.t >= 1.06) l.t -= 1.06;
       const t = clamp(l.t, 0, 1);
-      const y = visRoadH * (t * t * 0.48 + t * 0.52);
-      const tRoad = clamp(y / roadH, 0, 1);
+      const p = 0.45 * t * t + 0.55 * t;
+      const dy = visRoadH * p;
+      const tRoad = clamp(dy / roadH, 0, 1);
       const inset = 0.34 * (1 - tRoad);
       const roadEdgeRatio = l.side < 0 ? inset - 0.04 : 1 - inset + 0.04;
       const x = wrapW * roadEdgeRatio;
-      const scale = 0.28 + 1.02 * t;
+      const scale = 0.28 + 1.0 * t;
       l.el.style.left = x + 'px';
-      l.el.style.top = y + 'px';
+      l.el.style.top = dy + 'px';
       l.el.style.opacity = String(0.18 + 0.82 * Math.min(1, t * 1.4));
       l.el.style.transform = `translate(-50%, -100%) scale(${scale.toFixed(2)})`;
     }
@@ -1665,26 +1680,32 @@ button {
     }
   }
 
-  function getImpairmentState(t) {
-    // Starts mild at 0s, first heavy wave arrives early at 8s so every player experiences blur + delay
+  function getImpairmentState(t, dt) {
+    // Starts mild at 0s, smooth continuous blend into heavy waves starting at 8s
     const inWave = t >= 8 && (((t - 8) % 20) < 9);
+    const targetWave = inWave ? 1 : 0;
+    waveMix += (targetWave - waveMix) * Math.min(1, dt * 2.4);
+
     const hard = t >= 50;
     const baseDelay = 180 + Math.min(130, t * 2.8);
-    const delayMs = baseDelay + (inWave ? 105 : 0) + (hard ? 25 : 0);
+    const delayMs = baseDelay + waveMix * 105 + (hard ? 25 : 0);
     const clampedDelay = Math.min(430, Math.round(delayMs));
 
-    let baseBlur = t < 8 ? 0.9 : 1.7 + Math.min(0.8, (t - 8) * 0.02);
-    if (inWave) baseBlur = 3.2 + Math.min(1.1, t * 0.02);
-    const pulseBlur = baseBlur + (Math.sin(t * 2.3) * 0.45 + 0.45) * (inWave ? 1.15 : 0.45);
+    const calmBlur = t < 8 ? 0.9 : 1.7 + Math.min(0.8, (t - 8) * 0.02);
+    const waveExtraBlur = 1.5 + Math.min(0.8, t * 0.015);
+    const baseBlur = calmBlur + waveMix * waveExtraBlur;
+    const pulseAmp = 0.45 + waveMix * 0.7;
+    const pulseBlur = baseBlur + (Math.sin(t * 2.3) * 0.45 + 0.45) * pulseAmp;
     const blurPx = Math.max(0.7, Math.min(5.2, pulseBlur));
 
-    const swayAmp = inWave ? 2.2 : (t >= 8 ? 0.95 : 0.35);
+    const calmSway = t >= 8 ? 0.8 : 0.3;
+    const swayAmp = calmSway + waveMix * 1.1;
     return { inWave, hard, delayMs: clampedDelay, blurPx, swayAmp };
   }
 
   function applyVisualImpairment(state, t) {
     const quantizedBlur = (Math.round(state.blurPx * 5) / 5).toFixed(1);
-    const sat = state.inWave ? '1.32' : '1.12';
+    const sat = (1.12 + waveMix * 0.2).toFixed(2);
     const nextFilter = `blur(${quantizedBlur}px) saturate(${sat}) contrast(1.06)`;
     if (nextFilter !== lastBlurStr) {
       world.style.filter = nextFilter;
@@ -1692,23 +1713,13 @@ button {
     }
 
     const motionScale = reducedMotionQuery && reducedMotionQuery.matches ? 0.18 : 1;
-    const swayDeg = (Math.sin(t * 1.45) * state.swayAmp + Math.sin(t * 2.8) * state.swayAmp * 0.35) * motionScale;
-    const swayX = Math.cos(t * 1.15) * state.swayAmp * 5.2 * motionScale;
-    const scale = 1.06 + (state.inWave ? 0.03 : 0.01);
+    const swayDeg = (Math.sin(t * 1.25) * state.swayAmp + Math.sin(t * 2.3) * state.swayAmp * 0.25) * motionScale;
+    const swayX = Math.cos(t * 1.1) * state.swayAmp * 4.5 * motionScale;
+    const scale = 1.06 + waveMix * 0.02;
     world.style.transform = `translate3d(${swayX.toFixed(1)}px, 0, 0) rotate(${swayDeg.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
 
-    doubleVisionEl.style.opacity = state.inWave ? '0.92' : (t >= 8 ? '0.42' : '0.18');
+    doubleVisionEl.style.opacity = (0.16 + (t >= 8 ? 0.22 : 0) + waveMix * 0.56).toFixed(2);
     game.classList.toggle('dizzy', state.inWave);
-
-    // Double-vision ghost drop-shadow on obstacles/coins
-    const ghostShift = state.inWave ? Math.round(Math.sin(t * 5.5) * 6) : (t >= 8 ? 2 : 0);
-    const ghostFilter = ghostShift !== 0
-      ? `drop-shadow(${ghostShift}px 0 2px rgba(108, 229, 255, 0.55)) drop-shadow(${-ghostShift}px 0 2px rgba(255, 110, 82, 0.45))`
-      : 'none';
-    if (ghostFilter !== lastGhostStr) {
-      thingsEl.style.filter = ghostFilter;
-      lastGhostStr = ghostFilter;
-    }
 
     if (state.inWave) {
       statusLabelEl.textContent = '酒精發作：視線重影模糊・平衡失調';
@@ -1737,8 +1748,8 @@ button {
     maxDelayReached = 180;
     dizzyWas = false;
     hardWas = false;
+    waveMix = 0;
     lastBlurStr = '';
-    lastGhostStr = '';
     activeRecord = null;
 
     thingsEl.innerHTML = '';
@@ -1781,16 +1792,18 @@ button {
 
   function spawnObject() {
     const occupiedLanes = new Set(
-      items.filter(o => o.type === 'hazard' && o.y < 0.25).map(o => o.lane)
+      items.filter(o => o.type === 'hazard' && o.z < 0.28).map(o => o.lane)
+    );
+    const crowdedLanes = new Set(
+      items.filter(o => o.z < 0.14).map(o => o.lane)
     );
     let isCoin = Math.random() < (elapsed >= 50 ? 0.34 : 0.43);
     if (!isCoin && occupiedLanes.size >= 2) isCoin = true;
 
-    let lane = Math.floor(Math.random() * 3);
-    if (!isCoin && occupiedLanes.has(lane)) {
-      const freeLanes = [0, 1, 2].filter(l => !occupiedLanes.has(l));
-      lane = freeLanes[Math.floor(Math.random() * freeLanes.length)];
-    }
+    const blocked = isCoin ? crowdedLanes : occupiedLanes;
+    const candidateLanes = [0, 1, 2].filter(l => !blocked.has(l));
+    if (!candidateLanes.length) return;
+    const lane = candidateLanes[Math.floor(Math.random() * candidateLanes.length)];
 
     const el = document.createElement('div');
     if (isCoin) {
@@ -1805,28 +1818,36 @@ button {
       el.innerHTML = Math.random() < 0.5 ? PED_WALKER_SVG : PED_CYCLIST_SVG;
     }
 
+    const item = { el, lane, z: 0, type: isCoin ? 'coin' : 'hazard', hit: false };
+    const pos = projectRoad(0, lane);
+    el.style.left = pos.xPx + 'px';
+    el.style.top = pos.yPx + 'px';
+    el.style.opacity = '0';
+    el.style.transform = `translate(-50%, -50%) scale(${pos.scale.toFixed(3)})`;
     thingsEl.appendChild(el);
-    items.push({ el, lane, y: -0.06, type: isCoin ? 'coin' : 'hazard', hit: false });
+    items.push(item);
   }
 
-  function spawnCoinPop(lanePos, screenY) {
+  function spawnCoinPop(lanePos, z) {
+    const pos = projectRoad(z, lanePos);
     const pop = document.createElement('div');
     pop.className = 'coin-pop';
     pop.textContent = '+1';
-    pop.style.left = layoutX(lanePos, screenY) + 'px';
-    pop.style.top = (game.clientHeight * screenY) + 'px';
+    pop.style.left = pos.xPx + 'px';
+    pop.style.top = (pos.yPx - 20) + 'px';
     effectsEl.appendChild(pop);
     setTimeout(() => pop.remove(), 660);
   }
 
   function frame(now) {
     if (!running) return;
-    const dt = Math.min(0.045, (now - last) / 1000 || 0);
+    const rawDt = (now - last) / 1000;
+    const dt = rawDt > 0 ? Math.min(0.05, rawDt) : 0;
     last = now;
     elapsed += dt;
     timeEl.textContent = formatTime(elapsed);
 
-    const state = getImpairmentState(elapsed);
+    const state = getImpairmentState(elapsed, dt);
     currentDelayMs = state.delayMs;
     if (currentDelayMs > maxDelayReached) maxDelayReached = currentDelayMs;
 
@@ -1863,43 +1884,43 @@ button {
     const laneSpeed = state.inWave ? 9.2 : 13.0;
     const diff = targetLane - currentLanePos;
     currentLanePos += diff * Math.min(1, laneSpeed * dt);
-    const wobble = state.inWave ? Math.sin(elapsed * 6.5) * 2.4 : 0;
+    const wobble = Math.sin(elapsed * 6.0) * 2.1 * waveMix;
     const rollDeg = clamp(diff * 26 + wobble, -15, 15);
     updatePlayerVisual(rollDeg);
 
-    // Road speed & object spawning
-    const speed = (0.31 + Math.min(elapsed * 0.0032, 0.2)) * (state.hard ? 1.22 : 1) * (state.inWave ? 1.38 : 1);
+    // Smooth perspective road speed & object spawning
+    const speed = (0.34 + Math.min(elapsed * 0.0032, 0.20)) * (state.hard ? 1.18 : 1) * (1 + waveMix * 0.26);
     updateRoadScenery(speed, dt);
 
     spawnIn -= dt;
     if (spawnIn <= 0) {
       spawnObject();
-      const baseGap = state.inWave ? 0.62 : (state.hard ? 0.56 : 0.88);
+      const baseGap = (state.hard ? 0.56 : 0.86) - waveMix * 0.22;
       const decay = Math.max(0, elapsed - (state.hard ? 50 : 0)) * (state.hard ? 0.002 : 0.003);
-      spawnIn = Math.max(state.hard ? 0.28 : 0.36, baseGap - decay) + Math.random() * 0.22;
+      spawnIn = Math.max(state.hard ? 0.30 : 0.38, baseGap - decay) + Math.random() * 0.20;
     }
 
-    const py = getPlayerCenterY();
     const h = world.clientHeight || game.clientHeight || 667;
+    const pyPx = (playerEl.offsetHeight ? (playerEl.offsetTop + playerEl.offsetHeight / 2) : h * 0.84);
     for (let i = items.length - 1; i >= 0; i--) {
       const o = items[i];
-      o.y += speed * dt;
-      const x = layoutX(o.lane, o.y);
-      const scale = getScaleAtY(o.y);
-      o.el.style.left = x + 'px';
-      o.el.style.top = (h * o.y) + 'px';
-      o.el.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+      o.z += speed * dt;
+      const pos = projectRoad(o.z, o.lane);
+      o.el.style.left = pos.xPx + 'px';
+      o.el.style.top = pos.yPx + 'px';
+      o.el.style.opacity = pos.opacity.toFixed(2);
+      o.el.style.transform = `translate(-50%, -50%) scale(${pos.scale.toFixed(3)})`;
 
       if (!o.hit) {
-        const yRange = o.type === 'coin' ? 0.082 : 0.068;
+        const yRangePx = (o.type === 'coin' ? 0.078 : 0.062) * h;
         const laneRange = o.type === 'coin' ? 0.48 : 0.37;
-        if (Math.abs(o.y - py) < yRange && Math.abs(o.lane - currentLanePos) < laneRange) {
+        if (Math.abs(pos.yPx - pyPx) < yRangePx && Math.abs(o.lane - currentLanePos) < laneRange) {
           o.hit = true;
           if (o.type === 'coin') {
             coinCount++;
             coinsEl.textContent = String(coinCount);
             playCoinSound();
-            spawnCoinPop(o.lane, o.y - 0.04);
+            spawnCoinPop(o.lane, o.z);
             o.el.remove();
             items.splice(i, 1);
             continue;
@@ -1910,7 +1931,7 @@ button {
         }
       }
 
-      if (o.y > 1.14) {
+      if (o.z > 1.15) {
         o.el.remove();
         items.splice(i, 1);
       }
